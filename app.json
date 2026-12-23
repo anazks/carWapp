@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "BookMyWash",
+    "slug": "bookmywash",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "bookmywash",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "backgroundColor": "#0d9488",
+      "resizeMode": "contain"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.bookmywash.app"
+    },
+    "android": {
+      "package": "com.bookmywash.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#0d9488"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ]
+    },
+    "plugins": [
+      "expo-dev-client"
+    ]
+  }
+}
