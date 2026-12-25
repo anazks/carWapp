@@ -3,12 +3,13 @@ import { TurboModuleRegistry } from "react-native";
 // Google Sign-In for the mobile app.
 //
 // The backend (POST /auth/user/google-sigin) verifies the ID token against the
-// *Web* OAuth client ID, so we pass that same ID as `webClientId` here. The
+// *Web* OAuth client ID (Firebase project bookmywash-98b77), so we pass that
+// same ID as `webClientId` here. The
 // Android OAuth client (package + SHA-1) only has to exist in the same Google
 // Cloud project; its ID is not used in code.
 export const GOOGLE_WEB_CLIENT_ID = (
   process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
-  "805182446508-gvphqj7e7kigpreinncsi480u4dficea.apps.googleusercontent.com"
+  "170319887332-l5sljruk9i6f1c0jogr1sri2lm54t9n1.apps.googleusercontent.com"
 ).trim();
 
 export const GOOGLE_IOS_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID?.trim();

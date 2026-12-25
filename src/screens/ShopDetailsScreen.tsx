@@ -19,6 +19,7 @@ import { createBooking, createOrder, verifyPayment } from "../api/booking";
 import { AuthUser } from "../api/auth";
 import RazorpayCheckoutModal, { RazorpaySuccessPayload } from "../components/RazorpayCheckoutModal";
 import { colors, radius, shadow, SLOT_FEE } from "../theme";
+import { CATEGORY_LABEL, priceFor, shopCategories, subTypeLabel, type Category } from "../utils/vehiclePricing";
 
 export interface ShopSummary {
   _id: string;
@@ -30,6 +31,8 @@ export interface ShopSummary {
   IsPremium?: boolean;
   Timing?: string;
   Mobile?: number | string;
+  distance?: number; // metres from the user, when known
+  vehicleCategories?: { category: string; enabled?: boolean; subTypes?: { name: string; note?: string }[] }[];
 }
 
 interface ShopService {
@@ -38,6 +41,7 @@ interface ShopService {
   Rate: string | number;
   duration: number;
   vehicleType?: string[];
+  prices?: { category: Category; subType: string; price: number }[];
 }
 
 interface TimeSlot {
@@ -96,6 +100,7 @@ export default function ShopDetailsScreen({
   onToggleFavorite,
   onRequireAuth,
   onBack,
+  onViewBookings,
 }: {
   shop: ShopSummary;
   token: string | null;
@@ -105,12 +110,14 @@ export default function ShopDetailsScreen({
   onToggleFavorite?: () => void;
   onRequireAuth: () => void;
   onBack: () => void;
+  onViewBookings?: () => void;
 }) {
   const [shop, setShop] = useState<ShopSummary>(initialShop);
   const [servicesRaw, setServicesRaw] = useState<ShopService[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [vehicle, setVehicle] = useState<VehicleType>(initialVehicle);
+  const [vehicleSubType, setVehicleSubType] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const days = useMemo(() => getNext7Days(), []);
@@ -188,15 +195,48 @@ export default function ShopDetailsScreen({
     setSelectedTime("");
   }, [selectedDate, vehicle, fetchSlots]);
 
+  // Vehicle categories this center accepts (all three for older shops)
+  const categories = useMemo(() => {
+    const enabled = shopCategories(shop).filter((c) => c.enabled);
+    return enabled.length > 0 ? enabled : shopCategories(null);
+  }, [shop]);
+  const vehicleOptions = useMemo(
+    () => VEHICLES.filter((v) => categories.some((c) => c.category === v.key)),
+    [categories]
+  );
+  const currentCategory = categories.find((c) => c.category === vehicle);
+  const subTypes = currentCategory?.subTypes || [];
+  const needsSubType = subTypes.length > 0 && !vehicleSubType;
+  const vehicleLabel = useMemo(() => {
+    const st = subTypes.find((x) => x.name === vehicleSubType);
+    return st ? `${vehicle} · ${subTypeLabel(st)}` : vehicle;
+  }, [subTypes, vehicle, vehicleSubType]);
+
+  // If the center doesn't wash the default vehicle, switch to one it does.
+  useEffect(() => {
+    if (!categories.some((c) => c.category === vehicle)) {
+      setVehicle(categories[0].category as VehicleType);
+      setVehicleSubType("");
+      setSelectedIds([]);
+    }
+  }, [categories, vehicle]);
+
+  // Price for the chosen vehicle; services that don't cover it are hidden.
   const vehicleServices = useMemo(() => {
-    return servicesRaw.filter((s) => {
-      const types =
-        Array.isArray(s.vehicleType) && s.vehicleType.length > 0
-          ? s.vehicleType
-          : ["Car", "Bike", "Heavy Vehicle"];
-      return types.includes(vehicle);
-    });
-  }, [servicesRaw, vehicle]);
+    return servicesRaw
+      .map((s) => ({ ...s, price: priceFor(s, vehicle, vehicleSubType) }))
+      .filter((s): s is ShopService & { price: number } => s.price !== null);
+  }, [servicesRaw, vehicle, vehicleSubType]);
+
+  const fromPrice = useCallback(
+    (subType: string) => {
+      const list = servicesRaw
+        .map((s) => priceFor(s, vehicle, subType))
+        .filter((p): p is number => p !== null);
+      return list.length > 0 ? Math.min(...list) : null;
+    },
+    [servicesRaw, vehicle]
+  );
 
   const selectedServices = useMemo(
     () => vehicleServices.filter((s) => selectedIds.includes(s._id)),
@@ -206,7 +246,7 @@ export default function ShopDetailsScreen({
   const totals = useMemo(() => {
     return selectedServices.reduce(
       (acc, s) => ({
-        price: acc.price + (Number(s.Rate) || 0),
+        price: acc.price + s.price,
         duration: acc.duration + (Number(s.duration) || 30),
       }),
       { price: 0, duration: 0 }
@@ -226,6 +266,14 @@ export default function ShopDetailsScreen({
   const handleVehicleChange = (v: VehicleType) => {
     if (v === vehicle) return;
     setVehicle(v);
+    setVehicleSubType("");
+    setSelectedIds([]);
+  };
+
+  // Prices depend on the sub-type, so the selection is cleared when it changes.
+  const handleSubTypeChange = (name: string) => {
+    if (name === vehicleSubType) return;
+    setVehicleSubType(name);
     setSelectedIds([]);
   };
 
@@ -239,6 +287,10 @@ export default function ShopDetailsScreen({
   };
 
   const handleConfirm = async () => {
+    if (needsSubType) {
+      Alert.alert("Pick your vehicle type", "Choose your vehicle type so we can show the right price.");
+      return;
+    }
     if (selectedServices.length === 0) {
       Alert.alert("Select a service", "Please choose at least one wash service.");
       return;
@@ -260,10 +312,9 @@ export default function ShopDetailsScreen({
       const endDate = new Date(startDate);
       endDate.setMinutes(endDate.getMinutes() + totals.duration);
 
-      const slotAmount = SLOT_FEE;
-      const amountToPay = paymentOption === "slot" ? slotAmount : totals.price;
-      const remainingAmount =
-        paymentOption === "slot" ? Math.max(totals.price - slotAmount, 0) : 0;
+      // Advance only: ₹50 (or the total if the wash costs less); the rest is paid at the center.
+      const amountToPay = Math.min(SLOT_FEE, totals.price);
+      const remainingAmount = Math.max(totals.price - amountToPay, 0);
 
       // 1. Create booking
       const bookingRes = await createBooking(
@@ -274,7 +325,7 @@ export default function ShopDetailsScreen({
           services: selectedServices.map((s) => ({
             id: s._id,
             name: s.ServiceName,
-            price: Number(s.Rate) || 0,
+            price: s.price,
             duration: Number(s.duration) || 30,
           })),
           bookingDate: selectedDate,
@@ -290,6 +341,7 @@ export default function ShopDetailsScreen({
           currency: "INR",
           serviceType: "center",
           vehicle,
+          vehicleSubType,
           status: "pending",
           originalPaymentOption: paymentOption,
         },
@@ -403,8 +455,8 @@ export default function ShopDetailsScreen({
 
   const hasServices = selectedServices.length > 0;
   const hasTime = !!selectedTime;
-  const payNow = paymentOption === "slot" ? SLOT_FEE : totals.price;
-  const payLater = paymentOption === "slot" ? Math.max(totals.price - SLOT_FEE, 0) : 0;
+  const payNow = hasServices ? Math.min(SLOT_FEE, totals.price) : SLOT_FEE;
+  const payLater = Math.max(totals.price - payNow, 0);
 
   const dockLabel = !hasServices
     ? "Select a service"
@@ -584,9 +636,9 @@ export default function ShopDetailsScreen({
         )}
 
         {/* Step 1: Vehicle */}
-        <Section step={1} title="Vehicle type" done>
+        <Section step={1} title="Vehicle type" done={!needsSubType}>
           <View style={styles.segmentWrap}>
-            {VEHICLES.map((v) => {
+            {vehicleOptions.map((v) => {
               const active = vehicle === v.key;
               return (
                 <TouchableOpacity
@@ -604,6 +656,40 @@ export default function ShopDetailsScreen({
               );
             })}
           </View>
+
+          {subTypes.length > 0 && (
+            <View style={{ marginTop: 12 }}>
+              <Text style={styles.subTypeLabel}>
+                Which {CATEGORY_LABEL[vehicle as Category].toLowerCase()} do you have?
+              </Text>
+              <View style={styles.subTypeGrid}>
+                {subTypes.map((st) => {
+                  const active = vehicleSubType === st.name;
+                  const from = fromPrice(st.name);
+                  return (
+                    <TouchableOpacity
+                      key={st.name}
+                      activeOpacity={0.85}
+                      onPress={() => handleSubTypeChange(st.name)}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: active }}
+                      style={[styles.subTypeChip, active && styles.subTypeChipActive]}
+                    >
+                      <Text
+                        style={[styles.subTypeName, active && styles.subTypeNameActive]}
+                        numberOfLines={1}
+                      >
+                        {st.name}
+                      </Text>
+                      <Text style={styles.subTypeMeta} numberOfLines={1}>
+                        {[st.note, from !== null ? `from ₹${from}` : ""].filter(Boolean).join(" · ")}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
         </Section>
 
         {/* Step 2: Services */}
@@ -625,6 +711,11 @@ export default function ShopDetailsScreen({
                 <View key={i} style={[styles.serviceCard, { height: 64, opacity: 0.5 }]} />
               ))}
             </View>
+          ) : needsSubType ? (
+            <EmptyNote
+              icon="car-sport-outline"
+              text={`Pick your ${vehicle === "Heavy Vehicle" ? "vehicle" : vehicle.toLowerCase()} type above to see prices.`}
+            />
           ) : vehicleServices.length === 0 ? (
             <EmptyNote
               icon="construct-outline"
@@ -650,7 +741,7 @@ export default function ShopDetailsScreen({
                         <Text style={styles.durText}>{svc.duration} min</Text>
                       </View>
                     </View>
-                    <Text style={styles.serviceRate}>₹{svc.Rate}</Text>
+                    <Text style={styles.serviceRate}>₹{svc.price}</Text>
                     <View style={[styles.checkbox, picked && styles.checkboxActive]}>
                       {picked && <Ionicons name="checkmark" size={14} color="#fff" />}
                     </View>
@@ -726,22 +817,17 @@ export default function ShopDetailsScreen({
         <Section step={4} title="Payment" done={hasServices && hasTime}>
           <View style={{ gap: 10 }}>
             <PayOption
-              active={paymentOption === "slot"}
+              active
               onPress={() => setPaymentOption("slot")}
-              title={`Reserve slot · ₹${SLOT_FEE}`}
+              title={`Advance to reserve · ₹${payNow}`}
               subtitle={
                 hasServices
-                  ? `Pay ₹${SLOT_FEE} now, ₹${Math.max(totals.price - SLOT_FEE, 0)} at the center`
-                  : "Pay the rest at the center"
+                  ? payLater > 0
+                    ? `Pay ₹${payNow} now, balance ₹${payLater} at the center`
+                    : "Nothing more to pay at the center"
+                  : "Pay the balance at the center"
               }
-              tag="Popular"
-            />
-            <PayOption
-              active={paymentOption === "full"}
-              disabled={!hasServices}
-              onPress={() => setPaymentOption("full")}
-              title={hasServices ? `Pay in full · ₹${totals.price}` : "Pay in full"}
-              subtitle={hasServices ? "Nothing to pay at the center" : "Select services to see the total"}
+              tag="Advance only"
             />
           </View>
 
@@ -752,7 +838,7 @@ export default function ShopDetailsScreen({
                   <Text style={styles.summaryLabel} numberOfLines={1}>
                     {s.ServiceName}
                   </Text>
-                  <Text style={styles.summaryValue}>₹{s.Rate}</Text>
+                  <Text style={styles.summaryValue}>₹{s.price}</Text>
                 </View>
               ))}
               <View style={styles.summaryDivider} />
@@ -824,7 +910,7 @@ export default function ShopDetailsScreen({
           orderId={checkoutState.orderId}
           amountPaise={checkoutState.amountPaise}
           shopName={shop.ShopName}
-          description={`Booking #${checkoutState.bookingId} - ${vehicle}`}
+          description={`Booking #${checkoutState.bookingId} - ${vehicleLabel}`}
           prefill={{
             name: user?.firstName || "Customer",
             email: user?.email || "customer@example.com",
@@ -891,11 +977,14 @@ export default function ShopDetailsScreen({
             <TouchableOpacity
               onPress={() => {
                 setConfirmation(null);
-                onBack();
+                if (onViewBookings) onViewBookings();
+                else onBack();
               }}
               style={{ paddingVertical: 10 }}
             >
-              <Text style={styles.successLink}>Back to wash centers</Text>
+              <Text style={styles.successLink}>
+                {onViewBookings ? "View my bookings" : "Back to wash centers"}
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1136,6 +1225,22 @@ const styles = StyleSheet.create({
   },
   segmentBtnActive: { backgroundColor: colors.surface, ...shadow(1) },
   segmentText: { fontSize: 14, fontWeight: "600", color: colors.muted },
+  subTypeLabel: { fontSize: 13, fontWeight: "700", color: colors.text, marginBottom: 8 },
+  subTypeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  subTypeChip: {
+    flexBasis: "47%",
+    flexGrow: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  subTypeChipActive: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+  subTypeName: { fontSize: 14, fontWeight: "700", color: colors.ink },
+  subTypeNameActive: { color: colors.primaryDark },
+  subTypeMeta: { fontSize: 12, color: colors.muted, marginTop: 2 },
   segmentTextActive: { color: colors.ink, fontWeight: "800" },
 
   serviceList: { gap: 10 },

@@ -6,11 +6,6 @@
     "orientation": "portrait",
     "scheme": "bookmywash",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
-    "splash": {
-      "backgroundColor": "#0d9488",
-      "resizeMode": "contain"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.bookmywash.app"
@@ -26,7 +21,25 @@
       ]
     },
     "plugins": [
-      "expo-dev-client"
-    ]
+      "expo-dev-client",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0d9488",
+          "resizeMode": "contain"
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "BookMyWash uses your location to show wash centers near you."
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "d800760e-8b18-414a-8c31-6db641594441"
+      }
+    }
   }
 }
